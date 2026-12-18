@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI Cử Chỉ Tay → Đủ Bảng Chữ Cái A-Z</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+      background: #0b1120;
+      color: #f8fafc;
+      margin: 0;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+    }
+    .box {
+      position: relative;
+      width: 100%;
+      max-width: 520px;
+      aspect-ratio: 4 / 3;
+      border-radius: 14px;
+      overflow: hidden;
+      background: #000;
+      border: 2px solid #334155;
+    }
+    video, canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      transform: scaleX(-1);
+    }
+    .badge {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      background: rgba(15, 23, 42, 0.85);
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-size: 14px;
+      font-weight: 600;
+    }
+    .bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      justify-content: center;
+      width: 100%;
+      max-width: 520px;
+    }
+    button {
+      padding: 10px 14px;
+      border: 0;
+      border-radius: 10px;
+      font-weight: 600;
+      background: #38bdf8;
+      color: #0f172a;
+      cursor: pointer;
+    }
+    button.group { background: #a855f7; color: #fff; }
+    button.sub { background: #334155; color: #f8fafc; }
+    textarea {
+      width: 100%;
+      max-width: 520px;
+      height: 110px;
+      border-radius: 12px;
+      padding: 12px;
+      font-size: 22px;
+      background: #1e293b;
+      color: #fff;
+      border: 1px solid #475569;
+    }
+    .legend {
+      font-size: 12px;
+      line-height: 1.5;
+      color: #cbd5e1;
+      max-width: 520px;
+      background: #1e293b;
+      padding: 10px 12px;
+      border-radius: 10px;
+      width: 100%;
+    }
+    .legend b { color: #38bdf8; }
+  </style>
+</head>
+<body>
+  <h3 style="margin:0;">AI Cử Chỉ Tay → Bảng Chữ Cái A–Z</h3>
+
+  <div class="box">
+    <video id="video" autoplay playsinline muted></video>
+    <canvas id="canvas"></canvas>
+    <div class="badge" id="badge">Bấm "Bật Camera & AI" để bắt đầu</div>
+  </div>
+
+  <div class="bar">
+    <button id="startBtn">Bật Camera & AI</button>
+    <button class="group" id="groupBtn">Nhóm 1: A → M</button>
+    <button class="sub" id="modeBtn">Chế độ: Ký hiệu</button>
+    <button class="sub" id="spaceBtn">Cách</button>
+    <button class="sub" id="backBtn">Xóa 1</button>
+    <button class="sub" id="clearBtn">Xóa hết</button>
+  </div>
+
+  <textarea id="out" placeholder="Kết quả chữ sẽ hiện ở đây..."></textarea>
+
+  <div class="legend" id="legendBox"></div>
+
+  <script type="module">
+    import { FilesetResolver, HandLandmarker } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+
+    const video = document.getElementById("video");
+    const canvas = document.getElementById("canvas");
+    const ctx = canvas.getContext("2d");
+    const badge = document.getElementById("badge");
+    const out = document.getElementById("out");
+    const legendBox = document.getElementById("legendBox");
+
+    let landmarker = null;
+    let running = false;
+    let mode = "SIGN";
+    let group = 1;
+    let lastPattern = "";
+    let holdStart = 0;
+    let locked = false;
+    let prevPt = null;
+
+    // Nhóm 1: A -> M (4 ngón: Trỏ - Giữa - Áp út - Út)
+    const MAP_1 = {
+      "0000": "A",
+      "1000": "B",
+      "0100": "C",
+      "0010": "D",
+      "0001": "E",
+      "1100": "F",
+      "1010": "G",
+      "1001": "H",
+      "0110": "I",
+      "0101": "J",
+      "0011": "K",
+      "1110": "L",
+      "1111": "M"
+    };
+
+    // Nhóm 2: N -> Z
+    const MAP_2 = {
+      "0000": "N",
+      "1000": "O",
+      "0100": "P",
+      "0010": "Q",
+      "0001": "R",
+      "1100": "S",
+      "1010": "T",
+      "1001": "U",
+      "0110": "V",
+      "0101": "W",
+      "0011": "X",
+      "1110": "Y",
+      "1111": "Z"
+    };
+
+    function renderLegend() {
+      const m = group === 1 ? MAP_1 : MAP_2;
+      const items = Object.entries(m).map(([k, v]) => `<b>${v}</b>:${k}`).join(" · ");
+      legendBox.innerHTML = `<strong>Đang ở Nhóm ${group} (${group === 1 ? "A–M" : "N–Z"}):</strong><br>${items}<br><i>(1 = duỗi, 0 = gập · Trỏ-Giữa-Áp út-Út · Giữ ~1s để chốt)</i>`;
+    }
+    renderLegend();
+
+    document.getElementById("groupBtn").onclick = (e) => {
+      group = group === 1 ? 2 : 1;
+      e.target.textContent = group === 1 ? "Nhóm 1: A → M" : "Nhóm 2: N → Z";
+      lastPattern = "";
+      locked = false;
+      renderLegend();
+    };
+
+    document.getElementById("modeBtn").onclick = (e) => {
+      mode = mode === "SIGN" ? "DRAW" : "SIGN";
+      e.target.textContent = mode === "SIGN" ? "Chế độ: Ký hiệu" : "Chế độ: Vẽ nét";
+      prevPt = null;
+    };
+    document.getElementById("spaceBtn").onclick = () => { out.value += " "; };
+    document.getElementById("backBtn").onclick = () => { out.value = out.value.slice(0, -1); };
+    document.getElementById("clearBtn").onclick = () => {
+      out.value = "";
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    };
+
+    function fingerPattern(lm) {
+      const tips = [8, 12, 16, 20];
+      const pips = [6, 10, 14, 18];
+      return tips.map((t, i) => (lm[t].y < lm[pips[i]].y ? "1" : "0")).join("");
+    }
+
+    document.getElementById("startBtn").onclick = async () => {
+      try {
+        badge.textContent = "Đang xin quyền camera...";
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: "user" },
+          audio: false
+        });
+        video.srcObject = stream;
+        await video.play();
+
+        canvas.width = video.videoWidth || 640;
+        canvas.height = video.videoHeight || 480;
+
+        if (!landmarker) {
+          badge.textContent = "Đang tải mô hình AI...";
+          const vision = await FilesetResolver.forVisionTasks(
+            "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
+          );
+          landmarker = await HandLandmarker.createFromOptions(vision, {
+            baseOptions: {
+              modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+              delegate: "GPU"
+            },
+            runningMode: "VIDEO",
+            numHands: 1
+          });
+        }
+
+        running = true;
+        badge.textContent = "Sẵn sàng — đưa tay vào khung";
+        requestAnimationFrame(loop);
+      } catch (err) {
+        badge.textContent = "Lỗi: " + (err.message || err);
+      }
+    };
+
+    function loop() {
+      if (!running) return;
+      if (video.readyState >= 2 && landmarker) {
+        const res = landmarker.detectForVideo(video, performance.now());
+        if (res.landmarks && res.landmarks.length > 0) {
+          const lm = res.landmarks[0];
+          const pattern = fingerPattern(lm);
+
+          if (mode === "SIGN") {
+            const activeMap = group === 1 ? MAP_1 : MAP_2;
+            const ch = activeMap[pattern] || "?";
+            const now = performance.now();
+            if (pattern === lastPattern) {
+              const dt = now - holdStart;
+              const pct = Math.min(100, Math.round(dt / 10));
+              badge.textContent = `Mẫu ${pattern} → ${ch} (${pct}%)`;
+              if (dt >= 1000 && !locked && ch !== "?") {
+                out.value += ch;
+                locked = true;
+              }
+            } else {
+              lastPattern = pattern;
+              holdStart = now;
+              locked = false;
+            }
+          } else {
+            const tip = lm[8];
+            const x = tip.x * canvas.width;
+            const y = tip.y * canvas.height;
+            badge.textContent = `Vẽ bằng ngón trỏ (${pattern})`;
+            if (pattern === "1000") {
+              if (prevPt) {
+                ctx.strokeStyle = "#38bdf8";
+                ctx.lineWidth = 10;
+                ctx.lineCap = "round";
+                ctx.beginPath();
+                ctx.moveTo(prevPt.x, prevPt.y);
+                ctx.lineTo(x, y);
+                ctx.stroke();
+              }
+              prevPt = { x, y };
+            } else {
+              prevPt = null;
+            }
+          }
+        } else {
+          badge.textContent = "Không thấy tay";
+          lastPattern = "";
+          prevPt = null;
+        }
+      }
+      requestAnimationFrame(loop);
+    }
+  </script>
+</body>
+</html>
